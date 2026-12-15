@@ -204,6 +204,80 @@ pub fn format_activity_line(record: &ActivityRecord) -> String {
     format!("{}({}): {}", record.process, record.image, message)
 }
 
+const DIAGNOSTIC_MARKERS: &[&str] = &[
+    "passids[",
+    "pkpass",
+    ".pkcache",
+    "pdcardfilemanager",
+    "pdpasslibrary",
+    "verificationcheck",
+    "selected pass",
+    "dashboard loading",
+    "setactivepaymentapplet",
+    "requestedapplet",
+    "payment pass id",
+    "nfexpressmodemanager",
+    "globalset",
+    "insession",
+    "applet",
+];
+
+fn flush_diagnostic_token(token: &mut String, output: &mut String) {
+    if token.is_empty() {
+        return;
+    }
+    let length = token.len();
+    let only_digits = token.bytes().all(|byte| byte.is_ascii_digit());
+    if length >= 20 || (length >= 8 && only_digits) {
+        output.push_str(&format!("<ID:{length}>"));
+    } else {
+        output.push_str(token);
+    }
+    token.clear();
+}
+
+/// Redact long identifiers and digit sequences from a diagnostic log sample.
+pub fn redact_diagnostic_text(line: &str) -> String {
+    let mut output = String::new();
+    let mut token = String::new();
+    for character in line.chars() {
+        let token_char =
+            character.is_ascii_alphanumeric() || matches!(character, '+' | '=' | '_' | '-');
+        if token_char {
+            token.push(character);
+            continue;
+        }
+        flush_diagnostic_token(&mut token, &mut output);
+        if character.is_whitespace() {
+            if !output.ends_with(' ') {
+                output.push(' ');
+            }
+        } else {
+            output.push(character);
+        }
+    }
+    flush_diagnostic_token(&mut token, &mut output);
+
+    let trimmed = output.trim();
+    if trimmed.chars().count() > 260 {
+        format!("{}…", trimmed.chars().take(260).collect::<String>())
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Return a redacted diagnostic sample for high-signal Wallet log lines.
+pub fn diagnostic_sample(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    if !DIAGNOSTIC_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return None;
+    }
+    Some(redact_diagnostic_text(line))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,5 +452,14 @@ mod tests {
         let mut wrong_type = record.clone();
         wrong_type[0] = FRAME_PLIST;
         assert!(parse_activity_record(&wrong_type).is_none());
+    }
+
+    #[test]
+    fn diagnostic_samples_are_redacted_and_filtered() {
+        let wallet_line = "passd(CoreFoundation): Resource lookup /var/mobile/Library/Passes/Cards/OM6NYhwXMZrAw0sRUjR62wmF4ZQ=.pkpass";
+        let sample = diagnostic_sample(wallet_line).expect("wallet sample");
+        assert!(sample.contains("/Passes/Cards/<ID:28>.pkpass"));
+        assert!(!sample.contains("OM6NYhwXMZrAw0sRUjR62wmF4ZQ="));
+        assert!(diagnostic_sample("SpringBoard(SpringBoard): system heartbeat").is_none());
     }
 }
