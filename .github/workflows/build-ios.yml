@@ -1,0 +1,49 @@
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and Rust versions
+        run: |
+          xcodebuild -version
+          rustc --version
+          cargo --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build Rust framework
+        run: ./build-ios.sh
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned IPA
+        run: ./build-ipa.sh
+
+      - name: Create checksum
+        run: shasum -a 256 build/AirCard-iOS.ipa > build/AirCard-iOS.ipa.sha256
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirCard-iOS-unified-log
+          path: |
+            build/AirCard-iOS.ipa
+            build/AirCard-iOS.ipa.sha256
+          if-no-files-found: error
