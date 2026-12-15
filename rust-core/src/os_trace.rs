@@ -215,12 +215,37 @@ const DIAGNOSTIC_MARKERS: &[&str] = &[
     "dashboard loading",
     "setactivepaymentapplet",
     "requestedapplet",
+    "setactiveapplet",
     "payment pass id",
+    "passid",
+    "uniqueid",
     "nfexpressmodemanager",
     "globalset",
     "insession",
-    "applet",
+    "express mode",
+    "expressmode",
 ];
+
+const CRITICAL_DIAGNOSTIC_MARKERS: &[&str] = &[
+    "requestedapplet",
+    "setactivepaymentapplet",
+    "setactiveapplet",
+    "passids[",
+    "globalset",
+    "insession",
+    "pkpass",
+    "nfexpressmodemanager",
+    "express mode",
+    "expressmode",
+];
+
+fn is_token_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '+' | '_' | '-')
+}
+
+fn is_boundary(character: Option<char>) -> bool {
+    character.is_none_or(|value| !is_token_character(value))
+}
 
 fn flush_diagnostic_token(token: &mut String, output: &mut String) {
     if token.is_empty() {
@@ -228,8 +253,29 @@ fn flush_diagnostic_token(token: &mut String, output: &mut String) {
     }
     let length = token.len();
     let only_digits = token.bytes().all(|byte| byte.is_ascii_digit());
-    if length >= 20 || (length >= 8 && only_digits) {
-        output.push_str(&format!("<ID:{length}>"));
+    let unpadded = token.trim_end_matches('=');
+    let all_hex = !unpadded.is_empty() && unpadded.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let has_digit = token.bytes().any(|byte| byte.is_ascii_digit());
+    let has_upper = token.bytes().any(|byte| byte.is_ascii_uppercase());
+    let has_lower = token.bytes().any(|byte| byte.is_ascii_lowercase());
+    let has_base64_marker = token.contains('+') || token.contains('=');
+    let alphabetic_only = token.bytes().all(|byte| byte.is_ascii_alphabetic());
+    let should_redact = (length >= 8 && only_digits)
+        || (length >= 12 && (has_digit || has_base64_marker))
+        || (length >= 16 && all_hex)
+        || (length >= 27 && !alphabetic_only);
+
+    if should_redact {
+        let label = if only_digits {
+            "NUM"
+        } else if all_hex && !token.contains('=') {
+            "HEX"
+        } else if has_base64_marker || (has_digit && has_upper && has_lower) {
+            "B64"
+        } else {
+            "TOK"
+        };
+        output.push_str(&format!("<{label}:{length}>"));
     } else {
         output.push_str(token);
     }
@@ -240,10 +286,25 @@ fn flush_diagnostic_token(token: &mut String, output: &mut String) {
 pub fn redact_diagnostic_text(line: &str) -> String {
     let mut output = String::new();
     let mut token = String::new();
-    for character in line.chars() {
-        let token_char =
-            character.is_ascii_alphanumeric() || matches!(character, '+' | '=' | '_' | '-');
-        if token_char {
+    let mut characters = line.chars().peekable();
+
+    while let Some(character) = characters.next() {
+        if character == '=' {
+            let looks_like_padding = token.len() >= 12
+                && token
+                    .bytes()
+                    .any(|byte| byte.is_ascii_digit() || byte == b'+')
+                && is_boundary(characters.peek().copied());
+            if looks_like_padding {
+                token.push('=');
+                flush_diagnostic_token(&mut token, &mut output);
+            } else {
+                flush_diagnostic_token(&mut token, &mut output);
+                output.push('=');
+            }
+            continue;
+        }
+        if is_token_character(character) {
             token.push(character);
             continue;
         }
@@ -259,8 +320,17 @@ pub fn redact_diagnostic_text(line: &str) -> String {
     flush_diagnostic_token(&mut token, &mut output);
 
     let trimmed = output.trim();
-    if trimmed.chars().count() > 260 {
-        format!("{}…", trimmed.chars().take(260).collect::<String>())
+    let lower = line.to_ascii_lowercase();
+    let limit = if CRITICAL_DIAGNOSTIC_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        1800
+    } else {
+        420
+    };
+    if trimmed.chars().count() > limit {
+        format!("{}…", trimmed.chars().take(limit).collect::<String>())
     } else {
         trimmed.to_string()
     }
@@ -269,6 +339,9 @@ pub fn redact_diagnostic_text(line: &str) -> String {
 /// Return a redacted diagnostic sample for high-signal Wallet log lines.
 pub fn diagnostic_sample(line: &str) -> Option<String> {
     let lower = line.to_ascii_lowercase();
+    if lower.starts_with("bluetoothd(") || lower.starts_with("locationd(") {
+        return None;
+    }
     if !DIAGNOSTIC_MARKERS
         .iter()
         .any(|marker| lower.contains(marker))
@@ -458,8 +531,37 @@ mod tests {
     fn diagnostic_samples_are_redacted_and_filtered() {
         let wallet_line = "passd(CoreFoundation): Resource lookup /var/mobile/Library/Passes/Cards/OM6NYhwXMZrAw0sRUjR62wmF4ZQ=.pkpass";
         let sample = diagnostic_sample(wallet_line).expect("wallet sample");
-        assert!(sample.contains("/Passes/Cards/<ID:28>.pkpass"));
+        assert!(sample.contains("/Passes/Cards/<B64:28>.pkpass"));
         assert!(!sample.contains("OM6NYhwXMZrAw0sRUjR62wmF4ZQ="));
+
+        let express = "nfcd(nfcd): -[NFExpressModeManager expressModesActive]:750 Delayed=NO";
+        let express_sample = diagnostic_sample(express).expect("express sample");
+        assert!(express_sample.contains("NFExpressModeManager"));
+        assert!(express_sample.contains("expressModesActive"));
+
+        let hex_line = "nfcd(nfcd): requestedApplet: identifier=0123456789abcdef0123456789abcdef";
+        let hex_sample = diagnostic_sample(hex_line).expect("hex sample");
+        assert!(hex_sample.contains("requestedApplet: identifier=<HEX:32>"));
+        assert!(!hex_sample.contains("0123456789abcdef0123456789abcdef"));
+
+        let base64_line =
+            "nfcd(nfcd): requestedApplet: identifier=McwbKRGnu5FgHbT0L8h+9sqel7I= referencedApps";
+        let base64_sample = diagnostic_sample(base64_line).expect("base64 sample");
+        assert!(base64_sample.contains("identifier=<B64:28> referencedApps"));
+        assert!(!base64_sample.contains("McwbKRGnu5FgHbT0L8h+9sqel7I="));
+
+        let long_critical = format!(
+            "nfcd(nfcd): requestedApplet: {} TAIL_MARKER",
+            "x".repeat(500)
+        );
+        let long_sample = diagnostic_sample(&long_critical).expect("long sample");
+        assert!(long_sample.contains("TAIL_MARKER"));
+
+        assert!(diagnostic_sample(
+            "bluetoothd(bluetoothd): Found device AppleTypesBitmap:<ID:256>"
+        )
+        .is_none());
+        assert!(diagnostic_sample("locationd(locationd): CLAvengerScanner").is_none());
         assert!(diagnostic_sample("SpringBoard(SpringBoard): system heartbeat").is_none());
     }
 }
