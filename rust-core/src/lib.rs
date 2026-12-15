@@ -13,6 +13,7 @@ pub mod exploit;
 pub mod ffi_util;
 pub mod grappa;
 pub mod logging;
+pub mod os_trace;
 pub mod pairing;
 
 // Re-export idevice-ffi's symbols into our staticlib (tunnel_create_rppairing,
@@ -180,10 +181,10 @@ pub unsafe extern "C" fn al_string_free(p: *mut c_char) {
 }
 
 // ---------------------------------------------------------------------------
-// Live Card Scanner / Syslog Stream
+// Live Card Scanner / Unified Log Stream
 // ---------------------------------------------------------------------------
 
-/// Stream device syslog lines over the RSD tunnel.
+/// Stream decoded unified log lines over the RSD tunnel.
 /// Blocks until `al_syslog_stream_stop()` is called or an error occurs.
 ///
 /// # Safety

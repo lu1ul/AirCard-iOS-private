@@ -110,19 +110,19 @@ int32_t al_exploit_inject_folder(const char *pairing_path,
                                  char **out_error);
 
 // ---------------------------------------------------------------------------
-// Syslog Stream / Live Card Detection
+// Unified Log Stream / Live Card Detection
 // ---------------------------------------------------------------------------
 
 typedef void (*ALSyslogLineCallback)(void *ctx, const char *line);
 
-// Stream device syslog messages over RSD.
+// Stream decoded unified device log messages over RSD.
 // Blocks until al_syslog_stream_stop() is called.
 int32_t al_syslog_stream_start(const char *pairing_path,
                                ALSyslogLineCallback line_cb,
                                void *ctx,
                                char **out_error);
 
-// Stop any running syslog stream.
+// Stop any running unified log stream.
 void al_syslog_stream_stop(void);
 
 // Extract all files from a .passthm archive into dest_dir. Returns 0 on success.

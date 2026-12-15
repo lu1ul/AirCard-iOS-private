@@ -400,9 +400,9 @@ final class AppViewModel: ObservableObject {
         t.disablesAnimations = true
         withTransaction(t) {
             isScanningCards = true
-            scanStatusText = "Open Apple Pay (double-click Side button) and tap your card…"
+            scanStatusText = "Open Apple Wallet or double-click Side button and select your card…"
         }
-        log.append("Started live card scanner…")
+        log.append("Started unified log card scanner…")
 
         let pairingPath = PairingController.pairingFilePath()
 
@@ -454,7 +454,7 @@ final class AppViewModel: ObservableObject {
                 }
             }
         }
-        thread.name = "AirCard.SyslogScanner"
+        thread.name = "AirCard.UnifiedLogScanner"
         thread.stackSize = 4 * 1024 * 1024 // 4 MB stack
         thread.qualityOfService = .userInitiated
         thread.start()
