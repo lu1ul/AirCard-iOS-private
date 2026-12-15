@@ -28,7 +28,7 @@ jobs:
         run: brew install xcodegen
 
       - name: Build Rust framework
-        run: ./build-ios.sh
+        run: bash -x ./build-ios.sh
 
       - name: Generate Xcode project
         run: xcodegen generate
